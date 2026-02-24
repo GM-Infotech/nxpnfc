@@ -39,7 +39,6 @@
 #include <linux/interrupt.h>
 #include <linux/delay.h>
 #include <linux/uaccess.h>
-#include <linux/gpio.h>
 
 #include "common.h"
 
@@ -156,14 +155,14 @@ int nfc_spi_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 	if (count > MAX_NCI_BUFFER_SIZE)
 		count = MAX_NCI_BUFFER_SIZE;
 
-	if (!gpio_get_value(nfc_gpio->irq)) {
+	if (!gpiod_get_value(nfc_gpio->irq)) {
 		while (1) {
 			ret = 0;
 			if (!spi_dev->irq_enabled) {
 				spi_dev->irq_enabled = true;
 				enable_irq(spi_dev->client->irq);
 			}
-			if (!gpio_get_value(nfc_gpio->irq)) {
+			if (!gpiod_get_value(nfc_gpio->irq)) {
 				if (timeout) {
 					ret = wait_event_interruptible_timeout(
 						nfc_dev->read_wq,
@@ -188,9 +187,9 @@ int nfc_spi_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 			}
 			spi_disable_irq(nfc_dev);
 
-			if (gpio_get_value(nfc_gpio->irq))
+			if (gpiod_get_value(nfc_gpio->irq))
 				break;
-			if (!gpio_get_value(nfc_gpio->ven)) {
+			if (!gpiod_get_value(nfc_gpio->ven)) {
 				pr_info("%s: releasing read\n", __func__);
 				ret = -EIO;
 				goto err;
@@ -235,7 +234,7 @@ int nfc_spi_write(struct nfc_dev *nfc_dev, const char *buf, size_t count,
 	 * the host cmds resets NFCC during any parallel read operation
 	 */
 	for (retry_cnt = 1; retry_cnt <= MAX_WRITE_IRQ_COUNT; retry_cnt++) {
-		if (gpio_get_value(nfc_gpio->irq)) {
+		if (gpiod_get_value(nfc_gpio->irq)) {
 			pr_warn("%s: irq high during write, wait\n", __func__);
 			usleep_range(NFC_WRITE_IRQ_WAIT_TIME_US,
 				     NFC_WRITE_IRQ_WAIT_TIME_US + 100);
@@ -243,7 +242,7 @@ int nfc_spi_write(struct nfc_dev *nfc_dev, const char *buf, size_t count,
 			break;
 		}
 		if (retry_cnt == MAX_WRITE_IRQ_COUNT &&
-			     gpio_get_value(nfc_gpio->irq)) {
+			     gpiod_get_value(nfc_gpio->irq)) {
 			pr_warn("%s: allow after maximum wait\n", __func__);
 		}
 	}
@@ -407,21 +406,18 @@ int nfc_spi_dev_probe(struct spi_device *client)
 	}
 	ret = configure_gpio(nfc_gpio->ven, GPIO_OUTPUT);
 	if (ret) {
-		pr_err("%s: unable to request nfc reset gpio [%d]\n", __func__,
-		       nfc_gpio->ven);
+		pr_err("%s: unable to request nfc reset gpio\n", __func__);
 		goto err_free_tmp_read_kbuf;
 	}
 	ret = configure_gpio(nfc_gpio->irq, GPIO_IRQ);
 	if (ret <= 0) {
-		pr_err("%s: unable to request nfc irq gpio [%d]\n", __func__,
-		       nfc_gpio->irq);
+		pr_err("%s: unable to request nfc irq gpio\n", __func__);
 		goto err_free_gpio;
 	}
 	client->irq = ret;
 	ret = configure_gpio(nfc_gpio->dwl_req, GPIO_OUTPUT);
 	if (ret) {
-		pr_err("%s: unable to request nfc firm downl gpio [%d]\n",
-		       __func__, nfc_gpio->dwl_req);
+		pr_err("%s: unable to request nfc firm downl gpio\n", __func__);
 	}
 
 	/* copy the retrieved gpio details from DT */
@@ -444,7 +440,7 @@ int nfc_spi_dev_probe(struct spi_device *client)
 	pr_info("%s: requesting IRQ %d\n", __func__, client->irq);
 	spi_dev->irq_enabled = true;
 	ret = request_irq(client->irq, spi_irq_handler, IRQF_TRIGGER_HIGH,
-			  spi_dev->device.name, nfc_dev);
+			  NFC_DEV_ID, nfc_dev);
 	if (ret) {
 		pr_err("%s: request_irq failed\n", __func__);
 		goto err_nfc_misc_unregister;
@@ -468,10 +464,10 @@ err_mutex_destroy:
 err_free_gpio:
 	gpio_free_all(nfc_dev);
 err_free_tmp_read_kbuf:
-	if(spi_dev)
+	if (spi_dev)
 		kfree(spi_dev->tmp_read_kbuf);
 err_free_tmp_write_kbuf:
-	if(spi_dev)
+	if (spi_dev)
 		kfree(spi_dev->tmp_write_kbuf);
 err_free_write_kbuf:
 	kfree(nfc_dev->write_kbuf);
@@ -484,21 +480,18 @@ err:
 	return ret;
 }
 
-int nfc_spi_dev_remove(struct spi_device *client)
+void nfc_spi_dev_remove(struct spi_device *client)
 {
-	int ret = 0;
-	struct nfc_dev *nfc_dev = NULL;
+	struct nfc_dev *nfc_dev = dev_get_drvdata(&client->dev);
 
 	pr_info("%s: remove device\n", __func__);
-	nfc_dev = dev_get_drvdata(&client->dev);
 	if (!nfc_dev) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
-		ret = -ENODEV;
-		return ret;
+		return;
 	}
 	if (nfc_dev->dev_ref_count > 0) {
 		pr_err("%s: device already in use\n", __func__);
-		return -EBUSY;
+		return;
 	}
 	device_init_wakeup(&client->dev, false);
 	free_irq(client->irq, nfc_dev);
@@ -509,7 +502,6 @@ int nfc_spi_dev_remove(struct spi_device *client)
 	kfree(nfc_dev->read_kbuf);
 	kfree(nfc_dev->write_kbuf);
 	kfree(nfc_dev);
-	return ret;
 }
 
 int nfc_spi_dev_suspend(struct device *device)

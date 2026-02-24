@@ -17,8 +17,6 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  *
  ******************************************************************************/
-#include <linux/gpio.h>
-#include <linux/of_gpio.h>
 #include <linux/delay.h>
 
 #include "common.h"
@@ -26,140 +24,125 @@
 int nfc_parse_dt(struct device *dev, struct platform_configs *nfc_configs,
 		 uint8_t interface)
 {
-	struct device_node *np = dev->of_node;
 	struct platform_gpio *nfc_gpio = &nfc_configs->gpio;
 
-	if (!np) {
+	if (!dev->of_node) {
 		pr_err("%s: nfc of_node NULL\n", __func__);
 		return -EINVAL;
 	}
 
-	nfc_gpio->irq = -EINVAL;
-	nfc_gpio->dwl_req = -EINVAL;
-	nfc_gpio->ven = -EINVAL;
-
-	/* irq required for i2c based chips only */
-	if (interface == PLATFORM_IF_I2C || interface == PLATFORM_IF_SPI) {
-		nfc_gpio->irq = of_get_named_gpio(np, DTS_IRQ_GPIO_STR, 0);
-		if ((!gpio_is_valid(nfc_gpio->irq))) {
-			pr_err("%s: irq gpio invalid %d\n", __func__,
-			       nfc_gpio->irq);
-			return -EINVAL;
-		}
-		pr_info("%s: irq %d\n", __func__, nfc_gpio->irq);
+	nfc_gpio->irq = devm_gpiod_get(dev, DTS_IRQ_GPIO_STR, GPIOD_IN);
+	if (IS_ERR(nfc_gpio->irq)) {
+		pr_err("%s: failed to get irq gpio\n", __func__);
+		return PTR_ERR(nfc_gpio->irq);
 	}
-	nfc_gpio->ven = of_get_named_gpio(np, DTS_VEN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->ven))) {
-		pr_err("%s: ven gpio invalid %d\n", __func__, nfc_gpio->ven);
-		return -EINVAL;
-	}
-	/* some products like sn220 does not required fw dwl pin */
-	nfc_gpio->dwl_req = of_get_named_gpio(np, DTS_FWDN_GPIO_STR, 0);
-	if ((!gpio_is_valid(nfc_gpio->dwl_req)))
-		pr_warn("%s: dwl_req gpio invalid %d\n", __func__,
-			nfc_gpio->dwl_req);
+	pr_info("%s: irq gpio acquired\n", __func__);
 
-	pr_info("%s: %d, %d, %d\n", __func__, nfc_gpio->irq, nfc_gpio->ven,
-		nfc_gpio->dwl_req);
+	nfc_gpio->ven = devm_gpiod_get(dev, DTS_VEN_GPIO_STR, GPIOD_OUT_LOW);
+	if (IS_ERR(nfc_gpio->ven)) {
+		pr_err("%s: failed to get ven gpio\n", __func__);
+		return PTR_ERR(nfc_gpio->ven);
+	}
+
+	/*
+	 * dwl_req is optional — some variants (e.g. SN220) do not require a
+	 * firmware-download pin. devm_gpiod_get_optional() returns NULL rather
+	 * than an error when the property is absent from the device tree.
+	 */
+	nfc_gpio->dwl_req = devm_gpiod_get_optional(dev, DTS_FWDN_GPIO_STR,
+						     GPIOD_OUT_LOW);
+	if (IS_ERR(nfc_gpio->dwl_req)) {
+		pr_warn("%s: failed to get fw-dwnld gpio, continuing without it\n",
+			__func__);
+		nfc_gpio->dwl_req = NULL;
+	}
+
+	pr_info("%s: irq=%p ven=%p dwl_req=%p\n", __func__,
+		nfc_gpio->irq, nfc_gpio->ven, nfc_gpio->dwl_req);
 	return 0;
 }
 
-void set_valid_gpio(int gpio, int value)
+void set_valid_gpio(struct gpio_desc *desc, int value)
 {
-	if (gpio_is_valid(gpio)) {
-		pr_debug("%s: gpio %d value %d\n", __func__, gpio, value);
-		gpio_set_value(gpio, value);
+	if (!IS_ERR_OR_NULL(desc)) {
+		pr_debug("%s: value %d\n", __func__, value);
+		gpiod_set_value(desc, value);
 		/* hardware dependent delay */
 		usleep_range(NFC_GPIO_SET_WAIT_TIME_US,
 			     NFC_GPIO_SET_WAIT_TIME_US + 100);
 	}
 }
 
-int get_valid_gpio(int gpio)
+int get_valid_gpio(struct gpio_desc *desc)
 {
-	int value = -EINVAL;
-
-	if (gpio_is_valid(gpio)) {
-		value = gpio_get_value(gpio);
-		pr_debug("%s: gpio %d value %d\n", __func__, gpio, value);
-	}
-	return value;
+	if (!IS_ERR_OR_NULL(desc))
+		return gpiod_get_value(desc);
+	return -EINVAL;
 }
 
 void gpio_set_ven(struct nfc_dev *nfc_dev, int value)
 {
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
+	struct gpio_desc *ven = nfc_dev->configs.gpio.ven;
 
-	if (gpio_get_value(nfc_gpio->ven) != value) {
+	if (gpiod_get_value(ven) != value) {
 		pr_debug("%s: value %d\n", __func__, value);
-
-		gpio_set_value(nfc_gpio->ven, value);
+		gpiod_set_value(ven, value);
 		/* hardware dependent delay */
 		usleep_range(NFC_GPIO_SET_WAIT_TIME_US,
 			     NFC_GPIO_SET_WAIT_TIME_US + 100);
 	}
 }
 
-int configure_gpio(unsigned int gpio, int flag)
+/**
+ * configure_gpio() - finalise GPIO setup after nfc_parse_dt()
+ * @desc:	GPIO descriptor obtained by nfc_parse_dt()
+ * @flag:	GPIO_OUTPUT, GPIO_IRQ, etc. (see enum gpio_values)
+ *
+ * Direction is already configured by devm_gpiod_get() inside nfc_parse_dt().
+ * For output pins this function is effectively a no-op that validates the
+ * descriptor. For the IRQ pin (GPIO_IRQ) it returns the Linux IRQ number via
+ * gpiod_to_irq(), mirroring the behaviour of the original gpio_to_irq() call.
+ *
+ * Returns 0 for output pins on success, the IRQ number (> 0) for GPIO_IRQ,
+ * or a negative error code on failure.
+ */
+int configure_gpio(struct gpio_desc *desc, int flag)
 {
-	int ret;
+	int ret = 0;
 
-	pr_debug("%s: nfc gpio [%d] flag [%01x]\n", __func__, gpio, flag);
-	if (gpio_is_valid(gpio)) {
-		ret = gpio_request(gpio, "nfc_gpio");
-		if (ret) {
-			pr_err("%s: unable to request nfc gpio [%d]\n",
-			       __func__, gpio);
-			return ret;
-		}
-		/* set direction and value for output pin */
-		if (flag & GPIO_OUTPUT) {
-			ret = gpio_direction_output(gpio, (GPIO_HIGH & flag));
-			pr_debug("%s: nfc o/p gpio %d level %d\n", __func__,
-				 gpio, gpio_get_value(gpio));
-		} else {
-			ret = gpio_direction_input(gpio);
-			pr_debug("%s: nfc i/p gpio %d\n", __func__, gpio);
-		}
-
-		if (ret) {
-			pr_err("%s: unable to set direction for nfc gpio [%d]\n",
-			       __func__, gpio);
-			gpio_free(gpio);
-			return ret;
-		}
-		/* Consider value as control for input IRQ pin */
+	if (IS_ERR_OR_NULL(desc)) {
+		/* Optional output pins (e.g. dwl_req) may legitimately be NULL */
 		if (flag & GPIO_IRQ) {
-			ret = gpio_to_irq(gpio);
-			if (ret < 0) {
-				pr_err("%s: unable to set irq [%d]\n", __func__,
-				       gpio);
-				gpio_free(gpio);
-				return ret;
-			}
-			pr_debug("%s: gpio_to_irq successful [%d]\n", __func__,
-				 gpio);
-			return ret;
+			pr_err("%s: invalid gpio descriptor for IRQ\n", __func__);
+			return -EINVAL;
 		}
-	} else {
-		pr_err("%s: invalid gpio\n", __func__);
-		ret = -EINVAL;
+		return 0;
 	}
-	return ret;
+
+	if (flag & GPIO_IRQ) {
+		ret = gpiod_to_irq(desc);
+		if (ret < 0)
+			pr_err("%s: gpiod_to_irq failed: %d\n", __func__, ret);
+		else
+			pr_debug("%s: gpiod_to_irq successful [%d]\n",
+				 __func__, ret);
+		return ret;
+	}
+
+	pr_debug("%s: gpio configured as output\n", __func__);
+	return 0;
 }
 
+/**
+ * gpio_free_all() - release GPIO resources
+ *
+ * GPIO descriptors obtained via devm_gpiod_get() / devm_gpiod_get_optional()
+ * are released automatically by devres when the device is unbound. There is
+ * nothing to do here; the function is retained so that the probe error-path
+ * call sites in the SPI and I2C drivers do not need changing.
+ */
 void gpio_free_all(struct nfc_dev *nfc_dev)
 {
-	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
-
-	if (gpio_is_valid(nfc_gpio->dwl_req))
-		gpio_free(nfc_gpio->dwl_req);
-
-	if (gpio_is_valid(nfc_gpio->irq))
-		gpio_free(nfc_gpio->irq);
-
-	if (gpio_is_valid(nfc_gpio->ven))
-		gpio_free(nfc_gpio->ven);
 }
 
 void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count)
@@ -183,7 +166,8 @@ int nfc_misc_register(struct nfc_dev *nfc_dev,
 		       ret);
 		return ret;
 	}
-	nfc_dev->nfc_class = class_create(THIS_MODULE, classname);
+	/* class_create() dropped the THIS_MODULE argument in kernel 6.4 */
+	nfc_dev->nfc_class = class_create(classname);
 	if (IS_ERR(nfc_dev->nfc_class)) {
 		ret = PTR_ERR(nfc_dev->nfc_class);
 		pr_err("%s: failed to register device class ret %d\n", __func__,
@@ -301,7 +285,7 @@ long nfc_dev_ioctl(struct file *pfile, unsigned int cmd, unsigned long arg)
 		return -ENODEV;
 
 	pr_debug("%s: cmd = %x arg = %zx\n", __func__, cmd, arg);
-	if( cmd == NFC_SET_PWR ){
+	if (cmd == NFC_SET_PWR) {
 		ret = nfc_ioctl_power_states(nfc_dev, arg);
 	} else {
 		pr_err("%s: bad cmd %lu\n", __func__, arg);
@@ -354,7 +338,7 @@ int validate_nfc_state_nci(struct nfc_dev *nfc_dev)
 {
 	struct platform_gpio *nfc_gpio = &nfc_dev->configs.gpio;
 
-	if (!gpio_get_value(nfc_gpio->ven)) {
+	if (!gpiod_get_value(nfc_gpio->ven)) {
 		pr_err("%s: ven low - nfcc powered off\n", __func__);
 		return -ENODEV;
 	}

@@ -49,13 +49,23 @@ struct platform_gpio {
 directly with the correct direction configured, rather than returning an integer that is later
 passed to `configure_gpio()`.
 
+`devm_gpiod_get(dev, con_id, flags)` looks up the DT property `{con_id}-gpios`. The original
+property names (`nxp,nxpnfc-irq` etc.) are therefore renamed to follow this convention, and the
+`DTS_*_GPIO_STR` defines in `common.h` are updated accordingly:
+
+| Old DT property | New DT property | `DTS_*_GPIO_STR` define |
+|---|---|---|
+| `nxp,nxpnfc-irq` | `irq-gpios` | `"irq"` |
+| `nxp,nxpnfc-ven` | `ven-gpios` | `"ven"` |
+| `nxp,nxpnfc-fw-dwnld` | `fw-dwnld-gpios` | `"fw-dwnld"` |
+
 ```c
 /* Before */
 nfc_gpio->irq = of_get_named_gpio(np, DTS_IRQ_GPIO_STR, 0);
 if (!gpio_is_valid(nfc_gpio->irq)) { ... }
 
 /* After */
-nfc_gpio->irq = devm_gpiod_get(dev, "nxp,nxpnfc-irq", GPIOD_IN);
+nfc_gpio->irq = devm_gpiod_get(dev, "irq", GPIOD_IN);
 if (IS_ERR(nfc_gpio->irq)) { ... }
 ```
 

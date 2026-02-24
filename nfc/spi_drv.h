@@ -41,14 +41,14 @@ struct spi_dev {
 	spinlock_t irq_enabled_lock;
 	/* NFC_IRQ wake-up state */
 	bool irq_wake_up;
-	/* Temparary write kernel buffer used for spi_write_then_read() API to write 0xFF byte*/
+	/* Temporary write kernel buffer used for spi_write_then_read() API to write 0xFF byte */
 	uint8_t *tmp_write_kbuf;
-	/* Temparary read kernel buffer used for spi_sync() API to write 0x7F byte as a prefix for the command*/
+	/* Temporary read kernel buffer used for spi_sync() API to write 0x7F byte as a prefix for the command */
 	uint8_t *tmp_read_kbuf;
 };
 
 int nfc_spi_dev_probe(struct spi_device *client);
-int nfc_spi_dev_remove(struct spi_device *client);
+void nfc_spi_dev_remove(struct spi_device *client);
 int nfc_spi_dev_suspend(struct device *device);
 int nfc_spi_dev_resume(struct device *device);
 uint8_t *add_spi_write_prefix(uint8_t *cmd);

@@ -39,7 +39,6 @@
 #include <linux/interrupt.h>
 #include <linux/delay.h>
 #include <linux/uaccess.h>
-#include <linux/gpio.h>
 
 #include "common.h"
 
@@ -115,14 +114,14 @@ int i2c_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 	if (count > MAX_NCI_BUFFER_SIZE)
 		count = MAX_NCI_BUFFER_SIZE;
 
-	if (!gpio_get_value(nfc_gpio->irq)) {
+	if (!gpiod_get_value(nfc_gpio->irq)) {
 		while (1) {
 			ret = 0;
 			if (!i2c_dev->irq_enabled) {
 				i2c_dev->irq_enabled = true;
 				enable_irq(i2c_dev->client->irq);
 			}
-			if (!gpio_get_value(nfc_gpio->irq)) {
+			if (!gpiod_get_value(nfc_gpio->irq)) {
 				if (timeout) {
 					ret = wait_event_interruptible_timeout(
 						nfc_dev->read_wq,
@@ -147,9 +146,9 @@ int i2c_read(struct nfc_dev *nfc_dev, char *buf, size_t count, int timeout)
 			}
 			i2c_disable_irq(nfc_dev);
 
-			if (gpio_get_value(nfc_gpio->irq))
+			if (gpiod_get_value(nfc_gpio->irq))
 				break;
-			if (!gpio_get_value(nfc_gpio->ven)) {
+			if (!gpiod_get_value(nfc_gpio->ven)) {
 				pr_info("%s: releasing read\n", __func__);
 				ret = -EIO;
 				goto err;
@@ -186,7 +185,7 @@ int i2c_write(struct nfc_dev *nfc_dev, const char *buf, size_t count,
 	 * the host cmds resets NFCC during any parallel read operation
 	 */
 	for (retry_cnt = 1; retry_cnt <= MAX_WRITE_IRQ_COUNT; retry_cnt++) {
-		if (gpio_get_value(nfc_gpio->irq)) {
+		if (gpiod_get_value(nfc_gpio->irq)) {
 			pr_warn("%s: irq high during write, wait\n", __func__);
 			usleep_range(NFC_WRITE_IRQ_WAIT_TIME_US,
 				     NFC_WRITE_IRQ_WAIT_TIME_US + 100);
@@ -194,7 +193,7 @@ int i2c_write(struct nfc_dev *nfc_dev, const char *buf, size_t count,
 			break;
 		}
 		if (retry_cnt == MAX_WRITE_IRQ_COUNT &&
-			     gpio_get_value(nfc_gpio->irq)) {
+			     gpiod_get_value(nfc_gpio->irq)) {
 			pr_warn("%s: allow after maximum wait\n", __func__);
 		}
 	}
@@ -267,7 +266,7 @@ static const struct file_operations nfc_i2c_dev_fops = {
 	.unlocked_ioctl = nfc_dev_ioctl,
 };
 
-int nfc_i2c_dev_probe(struct i2c_client *client, const struct i2c_device_id *id)
+int nfc_i2c_dev_probe(struct i2c_client *client)
 {
 	int ret = 0;
 	struct nfc_dev *nfc_dev = NULL;
@@ -313,21 +312,18 @@ int nfc_i2c_dev_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	nfc_dev->nfc_disable_intr = i2c_disable_irq;
 	ret = configure_gpio(nfc_gpio->ven, GPIO_OUTPUT);
 	if (ret) {
-		pr_err("%s: unable to request nfc reset gpio [%d]\n", __func__,
-		       nfc_gpio->ven);
+		pr_err("%s: unable to request nfc reset gpio\n", __func__);
 		goto err_free_write_kbuf;
 	}
 	ret = configure_gpio(nfc_gpio->irq, GPIO_IRQ);
 	if (ret <= 0) {
-		pr_err("%s: unable to request nfc irq gpio [%d]\n", __func__,
-		       nfc_gpio->irq);
+		pr_err("%s: unable to request nfc irq gpio\n", __func__);
 		goto err_free_gpio;
 	}
 	client->irq = ret;
 	ret = configure_gpio(nfc_gpio->dwl_req, GPIO_OUTPUT);
 	if (ret) {
-		pr_err("%s: unable to request nfc firm downl gpio [%d]\n",
-		       __func__, nfc_gpio->dwl_req);
+		pr_err("%s: unable to request nfc firm downl gpio\n", __func__);
 	}
 
 	/* copy the retrieved gpio details from DT */
@@ -384,21 +380,18 @@ err:
 	return ret;
 }
 
-int nfc_i2c_dev_remove(struct i2c_client *client)
+void nfc_i2c_dev_remove(struct i2c_client *client)
 {
-	int ret = 0;
-	struct nfc_dev *nfc_dev = NULL;
+	struct nfc_dev *nfc_dev = i2c_get_clientdata(client);
 
 	pr_info("%s: remove device\n", __func__);
-	nfc_dev = i2c_get_clientdata(client);
 	if (!nfc_dev) {
 		pr_err("%s: device doesn't exist anymore\n", __func__);
-		ret = -ENODEV;
-		return ret;
+		return;
 	}
 	if (nfc_dev->dev_ref_count > 0) {
 		pr_err("%s: device already in use\n", __func__);
-		return -EBUSY;
+		return;
 	}
 	device_init_wakeup(&client->dev, false);
 	free_irq(client->irq, nfc_dev);
@@ -409,7 +402,6 @@ int nfc_i2c_dev_remove(struct i2c_client *client)
 	kfree(nfc_dev->read_kbuf);
 	kfree(nfc_dev->write_kbuf);
 	kfree(nfc_dev);
-	return ret;
 }
 
 int nfc_i2c_dev_suspend(struct device *device)

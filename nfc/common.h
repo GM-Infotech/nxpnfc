@@ -21,6 +21,7 @@
 #define _COMMON_H_
 
 #include <linux/cdev.h>
+#include <linux/gpio/consumer.h>
 
 #if IS_ENABLED(CONFIG_NXP_NFC_I2C)
 #include "i2c_drv.h"
@@ -84,9 +85,15 @@
 #define ESE_SET_PWR			_IOW(NFC_MAGIC, 0x02, long)
 #define ESE_GET_PWR			_IOR(NFC_MAGIC, 0x03, long)
 
-#define DTS_IRQ_GPIO_STR		"nxp,nxpnfc-irq"
-#define DTS_VEN_GPIO_STR		"nxp,nxpnfc-ven"
-#define DTS_FWDN_GPIO_STR		"nxp,nxpnfc-fw-dwnld"
+/*
+ * DT property con_id strings for devm_gpiod_get().
+ * The kernel gpiod API looks up the DT property "{con_id}-gpios", so the
+ * device tree must use "irq-gpios", "ven-gpios", "fw-dwnld-gpios".
+ * See DEVICETREE.md for overlay examples.
+ */
+#define DTS_IRQ_GPIO_STR		"irq"
+#define DTS_VEN_GPIO_STR		"ven"
+#define DTS_FWDN_GPIO_STR		"fw-dwnld"
 
 enum nfcc_ioctl_request {
 	/* NFC disable request with VEN LOW */
@@ -133,7 +140,7 @@ enum pm_state_flags {
 	PM_STATE_IBI_BEFORE_RESUME,
 };
 
-/* Enum for GPIO values */
+/* Enum for GPIO flags passed to configure_gpio() */
 enum gpio_values {
 	GPIO_INPUT = 0x0,
 	GPIO_OUTPUT = 0x1,
@@ -142,11 +149,11 @@ enum gpio_values {
 	GPIO_IRQ = 0x4,
 };
 
-/* NFC GPIO variables */
+/* NFC GPIO variables — hold kernel gpiod descriptors */
 struct platform_gpio {
-	unsigned int irq;
-	unsigned int ven;
-	unsigned int dwl_req;
+	struct gpio_desc *irq;
+	struct gpio_desc *ven;
+	struct gpio_desc *dwl_req;
 };
 
 /* NFC Struct to get all the required configs from DTS */
@@ -201,7 +208,7 @@ int nfc_misc_register(struct nfc_dev *nfc_dev,
 		      const struct file_operations *nfc_fops, int count,
 		      char *devname, char *classname);
 void nfc_misc_unregister(struct nfc_dev *nfc_dev, int count);
-int configure_gpio(unsigned int gpio, int flag);
+int configure_gpio(struct gpio_desc *desc, int flag);
 void gpio_set_ven(struct nfc_dev *nfc_dev, int value);
 void gpio_free_all(struct nfc_dev *nfc_dev);
 int validate_nfc_state_nci(struct nfc_dev *nfc_dev);

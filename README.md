@@ -1,4 +1,5 @@
 # nxpnfc
+
 PN7160 NFC Open Source Kernel mode driver supporting both I²C and SPI interfaces
 
 ## This Fork
@@ -13,7 +14,7 @@ or later. See [PORTING.md](PORTING.md) for a detailed description of all changes
 ### Kernel compatibility
 
 | Kernel version | Compatible |
-|---|---|
+| --- | --- |
 | < 5.18 | Use upstream driver |
 | 5.18 – 6.2 | Should work, not tested |
 | 6.3+ | This branch required |
